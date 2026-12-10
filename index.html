@@ -4,27 +4,32 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>자산 스캐너</title>
-<meta name="claude:search" content="자산 라벨의 바코드(Code 39)를 카메라로 읽어 자산번호와 품명을 목록으로 쌓는 스캐너입니다. 바코드가 안 읽히면 OCR로 숫자를 인식합니다. 모바일 화면에 맞춘 간단한 자산 조사 도구입니다.">
 <style>
-  :root { --bg:#fff; --fg:#111; --muted:#475569; --line:#ddd; box-sizing:border-box; padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px); }
-  @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { --bg:#111418; --fg:#eee; --muted:#9aa5b4; --line:#333; } }
-  :root[data-theme="dark"] { --bg:#111418; --fg:#eee; --muted:#9aa5b4; --line:#333; }
-  body { background:var(--bg); color:var(--fg); font-family: system-ui, sans-serif; margin: 0; padding: 12px; max-width: 480px; margin-inline: auto; }
-  video { width: 100%; background: #000; border-radius: 8px; }
-  .row { display: flex; gap: 8px; margin: 8px 0; }
-  button { flex: 1; padding: 12px; font-size: 15px; border: 0; border-radius: 8px; background: #2563eb; color: #fff; }
-  button.sub { background: #475569; }
-  #status { margin: 8px 0; color: var(--muted); font-size: 14px; min-height: 20px; }
-  table { width: 100%; border-collapse: collapse; font-size: 14px; }
-  th, td { border-bottom: 1px solid var(--line); padding: 8px 4px; text-align: left; }
-  td.del { text-align: right; }
+  :root { --bg:#fff; --fg:#111; --muted:#475569; --line:#ddd; --in:#f1f5f9; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111418; --fg:#eee; --muted:#9aa5b4; --line:#333; --in:#1e232b; } }
+  body { background:var(--bg); color:var(--fg); font-family:system-ui,sans-serif; margin:0 auto; padding:12px; max-width:520px; }
+  video { width:100%; background:#000; border-radius:8px; }
+  .row { display:flex; gap:8px; margin:8px 0; }
+  button, label.btn { flex:1; padding:12px 6px; font-size:15px; border:0; border-radius:8px; background:#2563eb; color:#fff; text-align:center; cursor:pointer; }
+  .sub { background:#475569 !important; }
+  .danger { background:#b91c1c !important; }
+  #status { margin:8px 0; color:var(--muted); font-size:14px; min-height:20px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { border-bottom:1px solid var(--line); padding:6px 4px; text-align:left; }
+  td input { width:100%; box-sizing:border-box; padding:6px; border:1px solid var(--line); border-radius:6px; background:var(--in); color:var(--fg); font-size:14px; }
+  td button { padding:4px 8px; flex:none; font-size:13px; }
 </style>
 </head>
 <body>
 <video id="video" autoplay playsinline muted></video>
 <div class="row">
-  <button id="startBtn">바코드 스캔 시작</button>
-  <button id="ocrBtn" class="sub">숫자/글자 인식(OCR)</button>
+  <button id="camBtn">카메라 켜기</button>
+  <button id="capBtn">📸 캡처 인식</button>
+</div>
+<div class="row">
+  <label class="btn sub">사진 촬영/선택
+    <input id="file" type="file" accept="image/*" capture="environment" hidden>
+  </label>
 </div>
 <div id="status">대기 중</div>
 
@@ -32,101 +37,164 @@
   <thead><tr><th>#</th><th>자산번호</th><th>품명</th><th></th></tr></thead>
   <tbody id="list"></tbody>
 </table>
-<div class="row"><button id="copyBtn" class="sub">목록 복사(CSV)</button></div>
+<div class="row">
+  <button id="csvBtn">CSV 저장</button>
+  <button id="copyBtn" class="sub">복사</button>
+  <button id="clearBtn" class="danger">전체 삭제</button>
+</div>
 
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script>
-  // 미리 가진 자산 목록이 있으면 여기에 넣으세요 (번호: 품명)
-  const MASTER = {
-    '23944900001': '컴퓨터'
-  };
+  // 미리 가진 자산 목록이 있으면 넣으세요 (번호: 품명)
+  const MASTER = { '23944900001': '컴퓨터' };
 
-  const items = [];            // { code, name }
-  let lastCode = '', lastTime = 0;
-
+  const STORE = 'assetScanner.v1';
   const $ = (id) => document.getElementById(id);
   const video = $('video'), statusEl = $('status'), listEl = $('list');
+  const say = (t) => statusEl.textContent = t;
+
+  // ---------- 저장/불러오기 (브라우저에 자동 저장) ----------
+  function load() { try { return JSON.parse(localStorage.getItem(STORE)) || []; } catch (e) { return []; } }
+  function save() { try { localStorage.setItem(STORE, JSON.stringify(items)); } catch (e) {} }
+  const items = load();   // { code, name, time }
 
   function render() {
     listEl.innerHTML = '';
     items.forEach((it, i) => {
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td>${i + 1}</td><td>${it.code}</td><td>${it.name || '-'}</td><td class="del"><button class="sub" style="padding:4px 8px;flex:none">삭제</button></td>`;
-      tr.querySelector('button').onclick = () => { items.splice(i, 1); render(); };
+      tr.innerHTML = `<td>${i + 1}</td><td>${it.code}</td><td><input value=""></td><td><button class="sub">삭제</button></td>`;
+      const inp = tr.querySelector('input');
+      inp.value = it.name || '';
+      inp.onchange = () => { it.name = inp.value; save(); };
+      tr.querySelector('button').onclick = () => { items.splice(i, 1); save(); render(); };
       listEl.appendChild(tr);
     });
   }
 
   function addItem(code, name) {
-    const now = Date.now();
-    if (code === lastCode && now - lastTime < 2000) return; // 연속 중복 방지
-    lastCode = code; lastTime = now;
-
-    if (items.some(it => it.code === code)) {
-      statusEl.textContent = `이미 등록됨: ${code}`;
-      return;
-    }
-    items.push({ code, name: name || MASTER[code] || '' });
-    statusEl.textContent = `추가됨: ${code}`;
+    if (items.some(it => it.code === code)) { say('이미 등록됨: ' + code); return false; }
+    items.push({ code, name: name || MASTER[code] || '', time: new Date().toISOString() });
+    save(); render();
+    say('추가됨: ' + code);
     if (navigator.vibrate) navigator.vibrate(100);
-    render();
+    return true;
   }
 
-  // ---- 바코드 (ZXing, Code 39) ----
+  // ---------- 바코드 해독 (정지 이미지) ----------
   const hints = new Map();
-  hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [
-    ZXing.BarcodeFormat.CODE_39, ZXing.BarcodeFormat.CODE_128
-  ]);
+  hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.CODE_39, ZXing.BarcodeFormat.CODE_128]);
   hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
-  const reader = new ZXing.BrowserMultiFormatReader(hints);
 
-  $('startBtn').onclick = async () => {
-    try {
-      statusEl.textContent = '바코드를 화면 가운데에 맞춰주세요';
-      await reader.decodeFromConstraints(
-        { video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } } },
-        video,
-        (res) => {
-          if (res) {
-            const code = res.getText().replace(/\D/g, '');
-            if (code) addItem(code);
-          }
-        }
-      );
-      $('startBtn').disabled = true;
-    } catch (e) {
-      statusEl.textContent = '카메라 오류: ' + e.message;
+  function tryDecode(src) {
+    const crops = [[0, 1], [0.45, 1]];       // 전체, 아래쪽 절반
+    const scales = [1, 0.6, 0.35];
+    for (const [from, to] of crops) {
+      for (const sc of scales) {
+        const sw = src.width, sh = src.height * (to - from);
+        const c = document.createElement('canvas');
+        c.width = Math.round(sw * sc); c.height = Math.round(sh * sc);
+        c.getContext('2d').drawImage(src, 0, src.height * from, sw, sh, 0, 0, c.width, c.height);
+        try {
+          const bmp = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(c)));
+          const r = new ZXing.MultiFormatReader();
+          r.setHints(hints);
+          const text = r.decode(bmp).getText().replace(/\D/g, '');
+          if (text) return text;
+        } catch (e) {}
+      }
     }
+    return null;
+  }
+
+  async function ocr(canvas) {
+    const { data } = await Tesseract.recognize(canvas, 'kor+eng');
+    const code = (data.text.match(/\d{11}/) || [])[0];
+    const nm = (data.text.match(/품\s*명\s*([^\n]+)/) || [])[1];
+    return code ? { code, name: (nm || '').trim() } : null;
+  }
+
+  async function process(canvas) {
+    say('바코드 인식 중...');
+    const code = tryDecode(canvas);
+    if (code) { addItem(code); return; }
+    say('바코드 실패 → 글자(OCR) 인식 중... (처음엔 몇 초 걸려요)');
+    try {
+      const r = await ocr(canvas);
+      if (r) addItem(r.code, r.name);
+      else say('인식 실패. 라벨이 화면에 크고 선명하게 나오게 다시 찍어주세요');
+    } catch (e) { say('OCR 오류: ' + e.message); }
+  }
+
+  // ---------- 카메라 / 캡처 ----------
+  $('camBtn').onclick = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }
+      });
+      video.srcObject = stream;
+      await video.play();
+      $('camBtn').disabled = true;
+      say('라벨을 화면에 맞추고 📸 캡처 인식을 누르세요');
+    } catch (e) { say('카메라 오류: ' + e.message); }
   };
 
-  // ---- OCR 대체 (Tesseract.js) ----
-  $('ocrBtn').onclick = async () => {
-    if (!video.videoWidth) { statusEl.textContent = '먼저 스캔을 시작하세요'; return; }
-    const canvas = document.createElement('canvas');
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
-    canvas.getContext('2d').drawImage(video, 0, 0);
-
-    statusEl.textContent = '글자 인식 중... (처음엔 오래 걸려요)';
-    try {
-      const { data } = await Tesseract.recognize(canvas, 'kor+eng');
-      const text = data.text;
-      const codeMatch = text.match(/\d{11}/);       // 자산번호 11자리
-      const nameMatch = text.match(/품\s*명\s*([^\n]+)/);
-      if (!codeMatch) { statusEl.textContent = '자산번호를 못 찾았어요. 라벨을 가깝게 다시 찍어보세요'; return; }
-      addItem(codeMatch[0], nameMatch ? nameMatch[1].trim() : '');
-    } catch (e) {
-      statusEl.textContent = 'OCR 오류: ' + e.message;
-    }
+  $('capBtn').onclick = () => {
+    if (!video.videoWidth) { say('먼저 카메라를 켜세요'); return; }
+    const c = document.createElement('canvas');
+    c.width = video.videoWidth; c.height = video.videoHeight;
+    c.getContext('2d').drawImage(video, 0, 0);
+    process(c);
   };
 
-  // ---- CSV 복사 ----
+  // 폰 기본 카메라로 찍은 고해상도 사진/갤러리 사진 (인식률 가장 좋음)
+  $('file').onchange = (e) => {
+    const f = e.target.files[0];
+    if (!f) return;
+    const img = new Image();
+    img.onload = () => {
+      const max = 1800, k = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(img.src);
+      process(c);
+    };
+    img.onerror = () => say('이미지를 열 수 없어요');
+    img.src = URL.createObjectURL(f);
+    e.target.value = '';
+  };
+
+  // ---------- 파일 저장 ----------
+  function csvText() {
+    const esc = (s) => '"' + String(s ?? '').replace(/"/g, '""') + '"';
+    return '자산번호,품명,스캔시각\n' +
+      items.map(i => [i.code, i.name, i.time].map(esc).join(',')).join('\n');
+  }
+
+  $('csvBtn').onclick = () => {
+    if (!items.length) { say('저장할 목록이 없어요'); return; }
+    const blob = new Blob(['\ufeff' + csvText()], { type: 'text/csv;charset=utf-8' }); // BOM: 엑셀 한글 깨짐 방지
+    const a = document.createElement('a');
+    const d = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    a.href = URL.createObjectURL(blob);
+    a.download = `assets_${d}.csv`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    say('CSV 저장됨 (다운로드 폴더/파일 앱 확인)');
+  };
+
   $('copyBtn').onclick = async () => {
-    const csv = '자산번호,품명\n' + items.map(i => `${i.code},${i.name}`).join('\n');
-    try { await navigator.clipboard.writeText(csv); statusEl.textContent = '복사됨'; }
-    catch (e) { statusEl.textContent = '복사 실패'; }
+    try { await navigator.clipboard.writeText(csvText()); say('복사됨'); }
+    catch (e) { say('복사 실패'); }
   };
+
+  $('clearBtn').onclick = () => {
+    if (!items.length) return;
+    if (confirm('목록을 모두 삭제할까요? (CSV로 먼저 저장하세요)')) { items.length = 0; save(); render(); say('삭제됨'); }
+  };
+
+  render();
 </script>
 </body>
 </html>
