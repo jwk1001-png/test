@@ -5,36 +5,64 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>자산 스캐너</title>
 <style>
-  :root { --bg:#fff; --fg:#111; --muted:#475569; --line:#ddd; --in:#f1f5f9; }
-  @media (prefers-color-scheme: dark) { :root { --bg:#111418; --fg:#eee; --muted:#9aa5b4; --line:#333; --in:#1e232b; } }
-  body { background:var(--bg); color:var(--fg); font-family:system-ui,sans-serif; margin:0 auto; padding:12px; max-width:520px; }
-  video { width:100%; background:#000; border-radius:8px; }
+  :root { --bg:#fff; --fg:#111; --muted:#475569; --line:#ddd; --in:#f1f5f9; --warn:#b45309; --ok:#15803d; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#111418; --fg:#eee; --muted:#9aa5b4; --line:#333; --in:#1e232b; --warn:#fbbf24; --ok:#4ade80; } }
+  body { background:var(--bg); color:var(--fg); font-family:system-ui,sans-serif; margin:0 auto; padding:12px; max-width:540px; }
+  video { width:100%; background:#000; border-radius:8px; display:none; }
   .row { display:flex; gap:8px; margin:8px 0; }
   button, label.btn { flex:1; padding:12px 6px; font-size:15px; border:0; border-radius:8px; background:#2563eb; color:#fff; text-align:center; cursor:pointer; }
   .sub { background:#475569 !important; }
   .danger { background:#b91c1c !important; }
   #status { margin:8px 0; color:var(--muted); font-size:14px; min-height:20px; }
+  input[type=text] { width:100%; box-sizing:border-box; padding:8px; border:1px solid var(--line); border-radius:6px; background:var(--in); color:var(--fg); font-size:15px; }
+  #review { display:none; border:2px solid #2563eb; border-radius:10px; padding:10px; margin:10px 0; }
+  #review img { width:100%; max-height:240px; object-fit:contain; border-radius:6px; background:#000; }
+  #review label { display:block; font-size:13px; color:var(--muted); margin:8px 0 2px; }
+  #warn { color:var(--warn); font-size:14px; margin-top:6px; }
   table { width:100%; border-collapse:collapse; font-size:14px; }
-  th, td { border-bottom:1px solid var(--line); padding:6px 4px; text-align:left; }
-  td input { width:100%; box-sizing:border-box; padding:6px; border:1px solid var(--line); border-radius:6px; background:var(--in); color:var(--fg); font-size:14px; }
+  th, td { border-bottom:1px solid var(--line); padding:6px 3px; text-align:left; vertical-align:middle; }
+  td img.th { width:44px; height:44px; object-fit:cover; border-radius:6px; cursor:pointer; background:#ddd; }
   td button { padding:4px 8px; flex:none; font-size:13px; }
+  #modal { display:none; position:fixed; inset:0; background:rgba(0,0,0,.88); z-index:50; flex-direction:column; align-items:center; justify-content:center; padding:12px; }
+  #modal img { max-width:100%; max-height:80vh; }
+  #modal div { color:#fff; margin-top:10px; font-size:15px; }
 </style>
 </head>
 <body>
 <video id="video" autoplay playsinline muted></video>
 <div class="row">
-  <button id="camBtn">카메라 켜기</button>
-  <button id="capBtn">📸 캡처 인식</button>
-</div>
-<div class="row">
-  <label class="btn sub">사진 촬영/선택
+  <label class="btn">📷 사진 촬영
     <input id="file" type="file" accept="image/*" capture="environment" hidden>
   </label>
+  <label class="btn sub">갤러리
+    <input id="gallery" type="file" accept="image/*" hidden>
+  </label>
 </div>
-<div id="status">대기 중</div>
+<div class="row">
+  <button id="camBtn" class="sub">라이브 카메라</button>
+  <button id="capBtn" class="sub">📸 화면 캡처</button>
+</div>
+<div id="status">사진을 찍으면 바코드와 숫자를 함께 인식해요</div>
+
+<div id="review">
+  <img id="rvImg" alt="">
+  <label>바코드로 읽은 값</label>
+  <input id="rvBar" type="text" inputmode="numeric">
+  <label>숫자(OCR)로 읽은 값</label>
+  <input id="rvOcr" type="text" inputmode="numeric">
+  <label>최종 자산번호 (직접 수정 가능)</label>
+  <input id="rvFinal" type="text" inputmode="numeric" style="font-weight:700;font-size:18px">
+  <label>품명</label>
+  <input id="rvName" type="text">
+  <div id="warn"></div>
+  <div class="row">
+    <button id="rvSave">목록에 저장</button>
+    <button id="rvCancel" class="sub">취소</button>
+  </div>
+</div>
 
 <table>
-  <thead><tr><th>#</th><th>자산번호</th><th>품명</th><th></th></tr></thead>
+  <thead><tr><th>사진</th><th>자산번호</th><th>품명</th><th></th></tr></thead>
   <tbody id="list"></tbody>
 </table>
 <div class="row">
@@ -43,117 +71,210 @@
   <button id="clearBtn" class="danger">전체 삭제</button>
 </div>
 
+<div id="modal"><img id="mImg" alt=""><div id="mCap"></div></div>
+
 <script src="https://cdn.jsdelivr.net/npm/@zxing/library@0.21.3/umd/index.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
 <script>
-  // 미리 가진 자산 목록이 있으면 넣으세요 (번호: 품명)
-  const MASTER = { '23944900001': '컴퓨터' };
-
-  const STORE = 'assetScanner.v1';
+  const MASTER = { '23944900001': '컴퓨터' };   // 번호: 품명 (선택)
+  const STORE = 'assetScanner.v2';
   const $ = (id) => document.getElementById(id);
-  const video = $('video'), statusEl = $('status'), listEl = $('list');
-  const say = (t) => statusEl.textContent = t;
+  const say = (t) => $('status').textContent = t;
 
-  // ---------- 저장/불러오기 (브라우저에 자동 저장) ----------
-  function load() { try { return JSON.parse(localStorage.getItem(STORE)) || []; } catch (e) { return []; } }
-  function save() { try { localStorage.setItem(STORE, JSON.stringify(items)); } catch (e) {} }
-  const items = load();   // { code, name, time }
+  // ---------- 저장소: 목록은 localStorage, 사진 원본은 IndexedDB ----------
+  const items = (() => { try { return JSON.parse(localStorage.getItem(STORE)) || []; } catch (e) { return []; } })();
+  const save = () => { try { localStorage.setItem(STORE, JSON.stringify(items)); } catch (e) { say('저장 공간 부족: CSV로 먼저 저장하세요'); } };
 
+  const dbp = new Promise((res, rej) => {
+    try {
+      const r = indexedDB.open('assetScanner', 1);
+      r.onupgradeneeded = () => r.result.createObjectStore('photos');
+      r.onsuccess = () => res(r.result);
+      r.onerror = () => rej(r.error);
+    } catch (e) { rej(e); }
+  });
+  async function idb(mode, fn) {
+    const db = await dbp;
+    return new Promise((res, rej) => {
+      const tx = db.transaction('photos', mode);
+      const req = fn(tx.objectStore('photos'));
+      tx.oncomplete = () => res(req && req.result);
+      tx.onerror = () => rej(tx.error);
+    });
+  }
+  const putPhoto = (id, d) => idb('readwrite', s => s.put(d, id)).catch(() => {});
+  const getPhoto = (id) => idb('readonly', s => s.get(id)).catch(() => null);
+  const delPhoto = (id) => idb('readwrite', s => s.delete(id)).catch(() => {});
+
+  // ---------- 목록 ----------
   function render() {
-    listEl.innerHTML = '';
+    const tb = $('list'); tb.innerHTML = '';
     items.forEach((it, i) => {
       const tr = document.createElement('tr');
-      tr.innerHTML = `<td>${i + 1}</td><td>${it.code}</td><td><input value=""></td><td><button class="sub">삭제</button></td>`;
-      const inp = tr.querySelector('input');
-      inp.value = it.name || '';
-      inp.onchange = () => { it.name = inp.value; save(); };
-      tr.querySelector('button').onclick = () => { items.splice(i, 1); save(); render(); };
-      listEl.appendChild(tr);
+      tr.innerHTML = `<td><img class="th" alt=""></td><td><input type="text" class="c" inputmode="numeric"></td><td><input type="text" class="n"></td><td><button class="sub">삭제</button></td>`;
+      const img = tr.querySelector('img');
+      if (it.thumb) img.src = it.thumb; else img.style.visibility = 'hidden';
+      img.onclick = () => openPhoto(it);
+      const c = tr.querySelector('.c'), n = tr.querySelector('.n');
+      c.value = it.code || ''; n.value = it.name || '';
+      c.onchange = () => { it.code = c.value.replace(/\D/g, ''); c.value = it.code; save(); };
+      n.onchange = () => { it.name = n.value; save(); };
+      tr.querySelector('button').onclick = () => {
+        if (it.photoId) delPhoto(it.photoId);
+        items.splice(i, 1); save(); render();
+      };
+      tb.appendChild(tr);
     });
   }
 
-  function addItem(code, name) {
-    if (items.some(it => it.code === code)) { say('이미 등록됨: ' + code); return false; }
-    items.push({ code, name: name || MASTER[code] || '', time: new Date().toISOString() });
-    save(); render();
-    say('추가됨: ' + code);
-    if (navigator.vibrate) navigator.vibrate(100);
-    return true;
+  async function openPhoto(it) {
+    const data = (it.photoId && await getPhoto(it.photoId)) || it.thumb;
+    if (!data) return;
+    $('mImg').src = data;
+    $('mCap').textContent = `${it.code}  ${it.name || ''}`;
+    $('modal').style.display = 'flex';
+  }
+  $('modal').onclick = () => { $('modal').style.display = 'none'; };
+
+  // ---------- 이미지 유틸 ----------
+  function toJpeg(src, max, q) {
+    const k = Math.min(1, max / Math.max(src.width, src.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
+    c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+    return c.toDataURL('image/jpeg', q);
   }
 
-  // ---------- 바코드 해독 (정지 이미지) ----------
+  // ---------- 1차: 바코드 ----------
   const hints = new Map();
   hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS, [ZXing.BarcodeFormat.CODE_39, ZXing.BarcodeFormat.CODE_128]);
   hints.set(ZXing.DecodeHintType.TRY_HARDER, true);
 
-  function tryDecode(src) {
-    const crops = [[0, 1], [0.45, 1]];       // 전체, 아래쪽 절반
-    const scales = [1, 0.6, 0.35];
-    for (const [from, to] of crops) {
-      for (const sc of scales) {
-        const sw = src.width, sh = src.height * (to - from);
+  function readBarcode(src) {
+    for (const [from, to] of [[0, 1], [0.45, 1]]) {
+      for (const sc of [1, 0.6, 0.35]) {
+        const sh = src.height * (to - from);
         const c = document.createElement('canvas');
-        c.width = Math.round(sw * sc); c.height = Math.round(sh * sc);
-        c.getContext('2d').drawImage(src, 0, src.height * from, sw, sh, 0, 0, c.width, c.height);
+        c.width = Math.round(src.width * sc); c.height = Math.round(sh * sc);
+        c.getContext('2d').drawImage(src, 0, src.height * from, src.width, sh, 0, 0, c.width, c.height);
         try {
           const bmp = new ZXing.BinaryBitmap(new ZXing.HybridBinarizer(new ZXing.HTMLCanvasElementLuminanceSource(c)));
-          const r = new ZXing.MultiFormatReader();
-          r.setHints(hints);
-          const text = r.decode(bmp).getText().replace(/\D/g, '');
-          if (text) return text;
+          const r = new ZXing.MultiFormatReader(); r.setHints(hints);
+          const t = r.decode(bmp).getText().replace(/\D/g, '');
+          if (t) return t;
         } catch (e) {}
       }
     }
-    return null;
+    return '';
   }
 
-  async function ocr(canvas) {
-    const { data } = await Tesseract.recognize(canvas, 'kor+eng');
-    const code = (data.text.match(/\d{11}/) || [])[0];
-    const nm = (data.text.match(/품\s*명\s*([^\n]+)/) || [])[1];
-    return code ? { code, name: (nm || '').trim() } : null;
+  // ---------- 2차: 숫자 OCR (전체 → 숫자 부분만 잘라 숫자 전용으로 재판별) ----------
+  let wFull = null, wDigit = null;
+  async function getFull() { return wFull || (wFull = await Tesseract.createWorker('kor+eng')); }
+  async function getDigit() {
+    if (!wDigit) {
+      wDigit = await Tesseract.createWorker('eng');
+      await wDigit.setParameters({ tessedit_char_whitelist: '0123456789', tessedit_pageseg_mode: '7' });
+    }
+    return wDigit;
   }
+
+  async function readOcr(canvas) {
+    const full = await getFull();
+    const { data } = await full.recognize(canvas);
+    const text = data.text || '';
+    const name = ((text.match(/품\s*명\s*([^\n]+)/) || [])[1] || '').trim();
+    let first = (text.match(/\d{11}/) || [])[0] || '';
+
+    // 숫자 단어 위치 찾기
+    let box = null;
+    const words = data.words || [];
+    const w = words.find(x => (x.text || '').replace(/\D/g, '').length >= 8);
+    if (w && w.bbox) box = w.bbox;
+
+    let digits = '';
+    if (box) {
+      try {
+        const padX = (box.x1 - box.x0) * 0.08, padY = (box.y1 - box.y0) * 0.35;
+        const x = Math.max(0, box.x0 - padX), y = Math.max(0, box.y0 - padY);
+        const cw = Math.min(canvas.width - x, box.x1 - box.x0 + padX * 2);
+        const ch = Math.min(canvas.height - y, box.y1 - box.y0 + padY * 2);
+        const k = Math.max(1, 110 / ch);
+        const c = document.createElement('canvas');
+        c.width = Math.round(cw * k); c.height = Math.round(ch * k);
+        c.getContext('2d').drawImage(canvas, x, y, cw, ch, 0, 0, c.width, c.height);
+        const dw = await getDigit();
+        const r = await dw.recognize(c);
+        const d = (r.data.text || '').replace(/\D/g, '');
+        if (d.length === 11) digits = d;
+      } catch (e) {}
+    }
+    return { name, ocr: digits || first, first, digits };
+  }
+
+  // ---------- 판별 및 확인 패널 ----------
+  let pending = null;
 
   async function process(canvas) {
-    say('바코드 인식 중...');
-    const code = tryDecode(canvas);
-    if (code) { addItem(code); return; }
-    say('바코드 실패 → 글자(OCR) 인식 중... (처음엔 몇 초 걸려요)');
-    try {
-      const r = await ocr(canvas);
-      if (r) addItem(r.code, r.name);
-      else say('인식 실패. 라벨이 화면에 크고 선명하게 나오게 다시 찍어주세요');
-    } catch (e) { say('OCR 오류: ' + e.message); }
+    const photo = toJpeg(canvas, 1400, 0.7);
+    const thumb = toJpeg(canvas, 140, 0.6);
+    pending = { photo, thumb };
+    $('rvImg').src = photo;
+    $('review').style.display = 'block';
+    ['rvBar', 'rvOcr', 'rvFinal', 'rvName'].forEach(id => $(id).value = '');
+    $('warn').textContent = '';
+    $('review').scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+    say('① 바코드 인식 중...');
+    const bar = readBarcode(canvas);
+    $('rvBar').value = bar;
+
+    say('② 숫자(OCR) 인식 중... (처음엔 한글 데이터 받느라 몇 초 걸려요)');
+    let o = { name: '', ocr: '' };
+    try { o = await readOcr(canvas); } catch (e) { say('OCR 오류: ' + e.message); }
+    $('rvOcr').value = o.ocr;
+
+    // 최종 = 숫자(OCR) 우선, 없으면 바코드
+    const finalCode = o.ocr || bar;
+    $('rvFinal').value = finalCode;
+    $('rvName').value = o.name || MASTER[finalCode] || '';
+
+    if (bar && o.ocr && bar !== o.ocr) {
+      $('warn').textContent = '⚠ 바코드와 숫자 값이 달라요. 사진을 보고 최종 번호를 확인하세요.';
+      say('값이 달라요. 확인 후 저장하세요');
+    } else if (finalCode) {
+      say(bar && o.ocr ? '바코드와 숫자가 일치해요 ✔ 저장하세요' : '확인 후 저장하세요');
+    } else {
+      say('인식 실패. 최종 번호를 직접 입력하거나 다시 찍어주세요');
+    }
   }
 
-  // ---------- 카메라 / 캡처 ----------
-  $('camBtn').onclick = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }
-      });
-      video.srcObject = stream;
-      await video.play();
-      $('camBtn').disabled = true;
-      say('라벨을 화면에 맞추고 📸 캡처 인식을 누르세요');
-    } catch (e) { say('카메라 오류: ' + e.message); }
-  };
+  $('rvFinal').oninput = (e) => { e.target.value = e.target.value.replace(/\D/g, ''); };
 
-  $('capBtn').onclick = () => {
-    if (!video.videoWidth) { say('먼저 카메라를 켜세요'); return; }
-    const c = document.createElement('canvas');
-    c.width = video.videoWidth; c.height = video.videoHeight;
-    c.getContext('2d').drawImage(video, 0, 0);
-    process(c);
+  $('rvSave').onclick = async () => {
+    const code = $('rvFinal').value.replace(/\D/g, '');
+    if (!code) { say('최종 자산번호를 입력하세요'); return; }
+    if (items.some(it => it.code === code)) { say('이미 등록된 번호예요: ' + code); return; }
+    const photoId = 'p' + Date.now();
+    await putPhoto(photoId, pending.photo);
+    items.push({
+      code, name: $('rvName').value.trim() || MASTER[code] || '',
+      bar: $('rvBar').value, ocr: $('rvOcr').value,
+      photoId, thumb: pending.thumb, time: new Date().toISOString()
+    });
+    save(); render();
+    $('review').style.display = 'none'; pending = null;
+    say('저장됨: ' + code);
+    if (navigator.vibrate) navigator.vibrate(100);
   };
+  $('rvCancel').onclick = () => { $('review').style.display = 'none'; pending = null; say('취소됨'); };
 
-  // 폰 기본 카메라로 찍은 고해상도 사진/갤러리 사진 (인식률 가장 좋음)
-  $('file').onchange = (e) => {
-    const f = e.target.files[0];
-    if (!f) return;
+  // ---------- 입력원: 사진 / 갤러리 / 라이브 캡처 ----------
+  function fromFile(e) {
+    const f = e.target.files[0]; if (!f) return;
     const img = new Image();
     img.onload = () => {
-      const max = 1800, k = Math.min(1, max / Math.max(img.width, img.height));
+      const k = Math.min(1, 1800 / Math.max(img.width, img.height));
       const c = document.createElement('canvas');
       c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
@@ -163,35 +284,49 @@
     img.onerror = () => say('이미지를 열 수 없어요');
     img.src = URL.createObjectURL(f);
     e.target.value = '';
+  }
+  $('file').onchange = fromFile;
+  $('gallery').onchange = fromFile;
+
+  $('camBtn').onclick = async () => {
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } } });
+      const v = $('video'); v.srcObject = s; v.style.display = 'block'; await v.play();
+      $('camBtn').disabled = true; say('라벨을 맞추고 📸 화면 캡처를 누르세요');
+    } catch (e) { say('카메라 오류: ' + e.message); }
+  };
+  $('capBtn').onclick = () => {
+    const v = $('video');
+    if (!v.videoWidth) { say('먼저 라이브 카메라를 켜세요'); return; }
+    const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+    c.getContext('2d').drawImage(v, 0, 0); process(c);
   };
 
   // ---------- 파일 저장 ----------
   function csvText() {
     const esc = (s) => '"' + String(s ?? '').replace(/"/g, '""') + '"';
-    return '자산번호,품명,스캔시각\n' +
-      items.map(i => [i.code, i.name, i.time].map(esc).join(',')).join('\n');
+    return '자산번호,품명,바코드값,숫자값,스캔시각\n' +
+      items.map(i => [i.code, i.name, i.bar, i.ocr, i.time].map(esc).join(',')).join('\n');
   }
-
   $('csvBtn').onclick = () => {
     if (!items.length) { say('저장할 목록이 없어요'); return; }
-    const blob = new Blob(['\ufeff' + csvText()], { type: 'text/csv;charset=utf-8' }); // BOM: 엑셀 한글 깨짐 방지
+    const blob = new Blob(['\ufeff' + csvText()], { type: 'text/csv;charset=utf-8' });
     const a = document.createElement('a');
-    const d = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     a.href = URL.createObjectURL(blob);
-    a.download = `assets_${d}.csv`;
+    a.download = `assets_${new Date().toISOString().slice(0, 10).replace(/-/g, '')}.csv`;
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-    say('CSV 저장됨 (다운로드 폴더/파일 앱 확인)');
+    say('CSV 저장됨');
   };
-
   $('copyBtn').onclick = async () => {
-    try { await navigator.clipboard.writeText(csvText()); say('복사됨'); }
-    catch (e) { say('복사 실패'); }
+    try { await navigator.clipboard.writeText(csvText()); say('복사됨'); } catch (e) { say('복사 실패'); }
   };
-
-  $('clearBtn').onclick = () => {
+  $('clearBtn').onclick = async () => {
     if (!items.length) return;
-    if (confirm('목록을 모두 삭제할까요? (CSV로 먼저 저장하세요)')) { items.length = 0; save(); render(); say('삭제됨'); }
+    if (confirm('목록과 사진을 모두 삭제할까요? (CSV로 먼저 저장하세요)')) {
+      for (const it of items) if (it.photoId) await delPhoto(it.photoId);
+      items.length = 0; save(); render(); say('삭제됨');
+    }
   };
 
   render();
